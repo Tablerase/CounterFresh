@@ -36,8 +36,8 @@
     "build": "vite build",
     "start": "deno serve -A _fresh/server.js",
     "update": "deno run -A -r jsr:@fresh/update .",
-    "d-dev": "deno desktop --hmr -A .",
-    "d-build": "deno desktop -A ."
+    "d-dev": "(test -f _fresh/server.js || deno task build) && deno desktop --hmr -A .",
+    "d-build": "deno task build && deno desktop -A ."
   },
   "lint": {
     "rules": {
