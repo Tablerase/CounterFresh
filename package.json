@@ -1,0 +1,31 @@
+{
+  "name": "counter-fresh",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "bun test",
+    "check": "tsc --noEmit",
+    "tauri": "tauri",
+    "d-dev": "tauri dev",
+    "d-build": "tauri build"
+  },
+  "dependencies": {
+    "@preact/signals": "^2.9.0",
+    "@tauri-apps/api": "^2.5.0",
+    "preact": "^10.29.1"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.10.2",
+    "@tailwindcss/vite": "^4.1.12",
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/bun": "latest",
+    "preact-render-to-string": "^6.5.13",
+    "tailwindcss": "^4.1.10",
+    "typescript": "^5.8.3",
+    "vite": "^7.1.3"
+  }
+}

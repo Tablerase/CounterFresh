@@ -26,7 +26,7 @@ export default function Counter(props: CounterProps) {
 
       {/* Center Number - Exact 120px / 160px fixed width grid column */}
       <div class="w-30 sm:w-40 text-center flex items-center justify-center overflow">
-        <p class="text-6xl sm:text-7xl font-bold font-title tabular-nums tracking-tight leading-none text-purple-100 drop-shadow-sm drop-shadow-purple-400">
+        <p class="text-6xl sm:text-7xl font-bold font-title tabular-nums tracking-tight leading-none text-purple-100 [text-shadow:0_2px_10px_oklch(from_var(--purple-400)_l_c_h_/0.45)]">
           {props.count}
         </p>
       </div>

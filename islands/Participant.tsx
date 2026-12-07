@@ -136,7 +136,7 @@ export default function Participant(
 
   return (
     <div
-      class={`transition-all duration-200 ${
+      class={`transition-[transform,opacity,filter] duration-200 ${
         isDeleting ? "scale-75 opacity-0 blur-sm pointer-events-none" : ""
       }`}
     >

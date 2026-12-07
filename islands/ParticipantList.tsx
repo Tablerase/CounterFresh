@@ -3,12 +3,42 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 import { Button } from "@/components/Button.tsx";
 import Participant from "@/islands/Participant.tsx";
 import ParticipantIcon from "@/components/ParticipantIcon/ParticipantIcon.tsx";
+import {
+  cubicBezier,
+  lerp,
+  SPRING_ENTER,
+  SPRING_LEAVE,
+} from "@/utils/svgMorph.ts";
 
 export interface ParticipantItem {
   id: string;
   name: Signal<string>;
   count: Signal<number>;
 }
+
+interface LayoutPos {
+  left: number;
+  top: number;
+}
+
+interface ActiveMove {
+  card: HTMLElement;
+  fromDx: number;
+  fromDy: number;
+  curDx: number;
+  curDy: number;
+  startTime: number;
+  duration: number;
+}
+
+interface ActiveEntry {
+  card: HTMLElement;
+  startTime: number;
+  duration: number;
+}
+
+const moveEase = cubicBezier(SPRING_ENTER);
+const entryEase = cubicBezier(SPRING_LEAVE);
 
 export function sortParticipants(
   items: ParticipantItem[],
@@ -37,6 +67,14 @@ export function sortParticipants(
   return list;
 }
 
+function sameOrder(a: ParticipantItem[], b: ParticipantItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id) return false;
+  }
+  return true;
+}
+
 export default function ParticipantList() {
   const participantItems = useSignal<ParticipantItem[]>([
     { id: crypto.randomUUID(), name: signal(""), count: signal(0) },
@@ -46,12 +84,16 @@ export default function ParticipantList() {
   // Track current display order for stable tie-breaking
   const currentSortedRef = useRef<ParticipantItem[]>([]);
 
-  // Sorts cards by score descending. On equal scores, keeps current display order (no swap on ties!)
+  // Sorts cards by score descending. Returns the same reference when order is unchanged
+  // so score clicks that don't change rank avoid unnecessary list re-renders and FLIP reads.
   const sortedParticipants = useComputed(() => {
     const items = sortParticipants(
       participantItems.value,
       currentSortedRef.current,
     );
+    if (sameOrder(items, currentSortedRef.current)) {
+      return currentSortedRef.current;
+    }
     currentSortedRef.current = items;
     return items;
   });
@@ -71,47 +113,148 @@ export default function ParticipantList() {
     );
   }
 
-  const positionsRef = useRef<Map<string, DOMRect>>(new Map());
+  const positionsRef = useRef<Map<string, LayoutPos>>(new Map());
+  const movesRef = useRef<Map<string, ActiveMove>>(new Map());
+  const entriesRef = useRef<Map<string, ActiveEntry>>(new Map());
+  const rafRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // 🚀 FLIP Layout Animation (First, Last, Invert, Play) for smooth card sliding
+  // Synchronous main-thread FLIP driven by rAF + exact cubic-bezier spring.
+  // Avoids WebKitGTK CSS-transition / WAAPI compositor handoff flashes completely.
   useLayoutEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
 
-    const cards = containerRef.current.querySelectorAll<HTMLElement>(
-      "[data-participant-id]",
+    const cards = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-participant-id]"),
     );
-    const newPositions = new Map<string, DOMRect>();
+    const hadPreviousPositions = positionsRef.current.size > 0;
+    const prevMoves = movesRef.current;
 
-    cards.forEach((card) => {
+    // 1. Clear inline transforms on any currently-animating cards before reading pure layout
+    for (const move of prevMoves.values()) {
+      move.card.style.transform = "translate3d(0, 0, 0)";
+    }
+    for (const entry of entriesRef.current.values()) {
+      entry.card.style.transform = "translate3d(0, 0, 0)";
+      entry.card.style.opacity = "";
+    }
+
+    // 2. Single batched READ pass (document-relative coordinates so scrolling never skews deltas)
+    const scrollX = globalThis.scrollX ?? 0;
+    const scrollY = globalThis.scrollY ?? 0;
+    const newPositions = new Map<string, LayoutPos>();
+    const nextMoves = new Map<string, ActiveMove>();
+    const nextEntries = new Map<string, ActiveEntry>();
+    const now = performance.now();
+
+    for (const card of cards) {
       const id = card.getAttribute("data-participant-id");
-      if (!id) return;
+      if (!id) continue;
 
-      const newRect = card.getBoundingClientRect();
-      const oldRect = positionsRef.current.get(id);
+      const rect = card.getBoundingClientRect();
+      const newPos: LayoutPos = {
+        left: rect.left + scrollX,
+        top: rect.top + scrollY,
+      };
+      newPositions.set(id, newPos);
 
-      if (oldRect) {
-        const deltaX = oldRect.left - newRect.left;
-        const deltaY = oldRect.top - newRect.top;
+      const oldPos = positionsRef.current.get(id);
+      if (oldPos) {
+        const inFlight = prevMoves.get(id);
+        const visualLeft = oldPos.left + (inFlight ? inFlight.curDx : 0);
+        const visualTop = oldPos.top + (inFlight ? inFlight.curDy : 0);
+        const dx = visualLeft - newPos.left;
+        const dy = visualTop - newPos.top;
 
-        if (deltaX !== 0 || deltaY !== 0) {
-          // 1. Invert: Instantly snap card back to its previous position
-          card.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
-          card.style.transition = "transform 0s";
-
-          // 2. Play: Smoothly animate card sliding into its new position
-          requestAnimationFrame(() => {
-            card.style.transition =
-              "transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1)";
-            card.style.transform = "";
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+          nextMoves.set(id, {
+            card,
+            fromDx: dx,
+            fromDy: dy,
+            curDx: dx,
+            curDy: dy,
+            startTime: now,
+            duration: 500,
           });
+        }
+      } else if (hadPreviousPositions) {
+        nextEntries.set(id, {
+          card,
+          startTime: now,
+          duration: 260,
+        });
+      }
+    }
+
+    positionsRef.current = newPositions;
+    movesRef.current = nextMoves;
+    entriesRef.current = nextEntries;
+
+    // 3. Synchronously paint Frame 0 at the exact inverted visual positions BEFORE browser paint
+    for (const move of nextMoves.values()) {
+      move.card.style.transform =
+        `translate3d(${move.fromDx}px, ${move.fromDy}px, 0)`;
+    }
+    for (const entry of nextEntries.values()) {
+      entry.card.style.opacity = "0";
+      entry.card.style.transform = "translate3d(0, 0, 0) scale(0.92)";
+    }
+
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    if (nextMoves.size === 0 && nextEntries.size === 0) return;
+
+    const tick = (frameNow: number) => {
+      for (const [id, move] of movesRef.current) {
+        const raw = Math.min(1, (frameNow - move.startTime) / move.duration);
+        if (raw >= 1) {
+          move.curDx = 0;
+          move.curDy = 0;
+          move.card.style.transform = "translate3d(0, 0, 0)";
+          movesRef.current.delete(id);
+        } else {
+          const eased = moveEase(raw);
+          move.curDx = lerp(move.fromDx, 0, eased);
+          move.curDy = lerp(move.fromDy, 0, eased);
+          move.card.style.transform =
+            `translate3d(${move.curDx.toFixed(2)}px, ${move.curDy.toFixed(2)}px, 0)`;
         }
       }
 
-      newPositions.set(id, newRect);
-    });
+      for (const [id, entry] of entriesRef.current) {
+        const raw = Math.min(1, (frameNow - entry.startTime) / entry.duration);
+        if (raw >= 1) {
+          entry.card.style.opacity = "";
+          entry.card.style.transform = "translate3d(0, 0, 0)";
+          entriesRef.current.delete(id);
+        } else {
+          const eased = entryEase(raw);
+          const scale = lerp(0.92, 1, eased);
+          entry.card.style.opacity = Math.min(1, raw * 1.4).toFixed(3);
+          entry.card.style.transform =
+            `translate3d(0, 0, 0) scale(${scale.toFixed(4)})`;
+        }
+      }
 
-    positionsRef.current = newPositions;
+      if (movesRef.current.size > 0 || entriesRef.current.size > 0) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        rafRef.current = null;
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
   }, [sortedParticipants.value]);
 
   return (
@@ -128,7 +271,10 @@ export default function ParticipantList() {
           <div
             key={element.id}
             data-participant-id={element.id}
-            class="will-change-transform"
+            style={{
+              transform: "translate3d(0, 0, 0)",
+              backfaceVisibility: "hidden",
+            }}
           >
             {/* TODO: Add background gradient based on position */}
             <Participant

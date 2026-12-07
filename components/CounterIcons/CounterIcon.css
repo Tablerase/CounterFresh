@@ -8,7 +8,8 @@
 .minus-core {
   stroke-width: 2;
   stroke: var(--minus-color, #c5b5ff);
-  transform-origin: center;
+  transform-box: view-box;
+  transform-origin: 16px 16px;
   transition: transform 0.4s ease-out;
 }
 
@@ -41,7 +42,8 @@ button:hover .arrow-top,
 .plus-core {
   stroke: var(--plus-color, #a5c1ff);
   stroke-width: 2;
-  transform-origin: center;
+  transform-box: view-box;
+  transform-origin: 16px 16px;
   transition: transform 0.4s ease-out;
 }
 
@@ -52,13 +54,5 @@ button:hover .plus-core,
   transition: transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.plus-arrow-head {
-  d: path("M 16 10 L 16 16 L 16 22");
-  transition: d 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) 0.2s;
-}
-
-.plus-box:hover .plus-arrow-head,
-button:hover .plus-arrow-head,
-.group:hover .plus-arrow-head {
-  d: path("M 22 12 L 26 16 L 22 20");
-}
+/* Plus arrow head path morph is driven via SVG `d` attribute in PlusIcon.tsx
+   for WebKit (WebKitGTK / WKWebView) + Chromium (WebView2) parity. */

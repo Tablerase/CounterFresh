@@ -2,6 +2,7 @@ import { useEffect, useRef } from "preact/hooks";
 
 // ── 1. Configuration & Design Constants ───────────────────────────────────────
 const CONFIG = {
+  targetFps: 30,
   font: {
     size: 14,
     rowPadding: 4,
@@ -30,6 +31,7 @@ const CONFIG = {
     brightTrailRatio: 0.35,
     maxMidAlpha: 0.85,
     maxDimAlpha: 0.40,
+    alphaBuckets: 16,
   },
   themeDefaults: {
     purpleLch: "oklch(70.86% 0.112 294.1)",
@@ -47,6 +49,8 @@ const CONFIG = {
 
 // Math symbols & numeric glyphs
 const GLYPH_CHARS = "0123456789+-><=";
+const SPRITE_SIZE = 56;
+const SPRITE_HALF = SPRITE_SIZE / 2;
 
 // Normalized relative coordinates for blueprint geometric frames
 const BLUEPRINT_RECTS = [
@@ -73,14 +77,76 @@ function getThemeVar(name: string, fallback: string): string {
 function withAlpha(colorStr: string, alpha: number): string {
   const clean = colorStr.trim();
   if (clean.startsWith("oklch(")) {
-    return clean.replace(/\)$/, ` / ${alpha})`);
+    return clean.replace(/\)$/, ` / ${alpha.toFixed(3)})`);
   }
   return clean;
 }
 
+function buildAlphaTable(baseColor: string, maxAlpha: number): string[] {
+  const buckets = CONFIG.effects.alphaBuckets;
+  const table: string[] = [];
+  for (let i = 0; i <= buckets; i++) {
+    table.push(withAlpha(baseColor, (i / buckets) * maxAlpha));
+  }
+  return table;
+}
+
+/**
+ * Pre-renders the radial spotlight erase stamp once so renderFrame uses drawImage
+ * instead of allocating dozens of CanvasGradients per frame.
+ */
+function buildSpotlightCanvas(radius: number): HTMLCanvasElement {
+  const size = radius * 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+
+  const grad = ctx.createRadialGradient(radius, radius, 0, radius, radius, radius);
+  grad.addColorStop(0, "rgba(0,0,0,0.85)");
+  grad.addColorStop(0.5, "rgba(0,0,0,0.35)");
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(radius, radius, radius, 0, Math.PI * 2);
+  ctx.fill();
+  return canvas;
+}
+
+/**
+ * Pre-renders glowing head glyph sprites once per tint so WebKitGTK/Cairo
+ * does not recompute software shadowBlur Gaussian blurs on every frame.
+ */
+function buildHeadSpriteMap(glowColor: string): Map<string, HTMLCanvasElement> {
+  const sprites = new Map<string, HTMLCanvasElement>();
+  const { font, effects } = CONFIG;
+
+  for (const ch of GLYPH_CHARS) {
+    const canvas = document.createElement("canvas");
+    canvas.width = SPRITE_SIZE;
+    canvas.height = SPRITE_SIZE;
+    const ctx = canvas.getContext("2d")!;
+
+    ctx.font = `bold ${font.size}px ${font.family}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    ctx.shadowColor = glowColor;
+    ctx.fillStyle = "#ffffff";
+
+    ctx.shadowBlur = effects.headGlowPrimary;
+    ctx.fillText(ch, SPRITE_HALF, SPRITE_HALF);
+    ctx.shadowBlur = effects.headGlowSecondary;
+    ctx.fillText(ch, SPRITE_HALF, SPRITE_HALF);
+
+    sprites.set(ch, canvas);
+  }
+  return sprites;
+}
+
 // ── 3. Theme Tint Color Palette Setup ─────────────────────────────────────────
 function getThemeTints() {
-  const { themeDefaults } = CONFIG;
+  const { themeDefaults, effects } = CONFIG;
   const purpleLch = getThemeVar("--purple-lch", themeDefaults.purpleLch);
   const blueLch = getThemeVar("--blue-lch", themeDefaults.blueLch);
   const orangeLch = getThemeVar("--orange-lch", themeDefaults.orangeLch);
@@ -91,22 +157,19 @@ function getThemeTints() {
 
   return [
     {
-      head: "#ffffff",
-      glow: purple100,
-      mid: (alpha: number) => withAlpha(purpleLch, alpha),
-      dim: (alpha: number) => withAlpha(themeDefaults.purple800, alpha),
+      headSprites: buildHeadSpriteMap(purple100),
+      midColors: buildAlphaTable(purpleLch, effects.maxMidAlpha),
+      dimColors: buildAlphaTable(themeDefaults.purple800, effects.maxDimAlpha),
     },
     {
-      head: "#ffffff",
-      glow: blue100,
-      mid: (alpha: number) => withAlpha(blueLch, alpha),
-      dim: (alpha: number) => withAlpha(themeDefaults.blue800, alpha),
+      headSprites: buildHeadSpriteMap(blue100),
+      midColors: buildAlphaTable(blueLch, effects.maxMidAlpha),
+      dimColors: buildAlphaTable(themeDefaults.blue800, effects.maxDimAlpha),
     },
     {
-      head: "#ffffff",
-      glow: orange100,
-      mid: (alpha: number) => withAlpha(orangeLch, alpha),
-      dim: (alpha: number) => withAlpha(themeDefaults.orange800, alpha),
+      headSprites: buildHeadSpriteMap(orange100),
+      midColors: buildAlphaTable(orangeLch, effects.maxMidAlpha),
+      dimColors: buildAlphaTable(themeDefaults.orange800, effects.maxDimAlpha),
     },
   ];
 }
@@ -203,6 +266,11 @@ export default function GlyphsBackground() {
     let animId: number;
     let columns: ColumnState[] = [];
     const tints = getThemeTints();
+    const spotlightCanvas = buildSpotlightCanvas(CONFIG.effects.spotlightRadius);
+    const frameInterval = 1000 / CONFIG.targetFps;
+    const fadeFill =
+      `oklch(12% 0.04 294.1 / ${CONFIG.effects.trailFadeOpacity})`;
+    let lastRenderTime = performance.now();
 
     const handleResize = () => {
       const W = globalThis.innerWidth;
@@ -213,7 +281,7 @@ export default function GlyphsBackground() {
       patternCanvas.width = W;
       patternCanvas.height = H;
 
-      // Build static offscreen pattern and draw ONCE on resize (avoids wasteful per-frame redraws)
+      // Build static offscreen pattern and draw ONCE on resize
       const offscreenPattern = buildPatternCanvas(W, H);
       patternCtx.clearRect(0, 0, W, H);
       patternCtx.drawImage(offscreenPattern, 0, 0);
@@ -230,36 +298,32 @@ export default function GlyphsBackground() {
       );
     };
 
-    const renderFrame = () => {
+    const renderFrame = (now: number) => {
+      animId = requestAnimationFrame(renderFrame);
+
+      const elapsed = now - lastRenderTime;
+      if (elapsed < frameInterval) return;
+      lastRenderTime = now - (elapsed % frameInterval);
+
+      // Keep movement speed identical to the original 60fps baseline across refresh rates
+      const dtScale = Math.min(elapsed, 100) / (1000 / 60);
+
       const W = mainCanvas.width;
       const H = mainCanvas.height;
       const { font, effects, column: colConfig } = CONFIG;
+      const radius = effects.spotlightRadius;
+      const buckets = effects.alphaBuckets;
 
       // Step 1: Motion Trail Partial Erase
       mainCtx.globalCompositeOperation = "source-over";
-      mainCtx.fillStyle = `oklch(12% 0.04 294.1 / ${effects.trailFadeOpacity})`;
+      mainCtx.fillStyle = fadeFill;
       mainCtx.fillRect(0, 0, W, H);
 
-      // Step 2: Spotlight Hole Punching (Erases dark layer around lead glyph)
+      // Step 2: Spotlight Hole Punching (pre-rendered radial gradient stamp)
       mainCtx.globalCompositeOperation = "destination-out";
       for (const col of columns) {
-        const radius = effects.spotlightRadius;
-        const grad = mainCtx.createRadialGradient(
-          col.x,
-          col.y,
-          0,
-          col.x,
-          col.y,
-          radius,
-        );
-        grad.addColorStop(0, "rgba(0,0,0,0.85)");
-        grad.addColorStop(0.5, "rgba(0,0,0,0.35)");
-        grad.addColorStop(1, "rgba(0,0,0,0)");
-
-        mainCtx.fillStyle = grad;
-        mainCtx.beginPath();
-        mainCtx.arc(col.x, col.y, radius, 0, Math.PI * 2);
-        mainCtx.fill();
+        if (col.y < -radius || col.y > H + radius) continue;
+        mainCtx.drawImage(spotlightCanvas, col.x - radius, col.y - radius);
       }
 
       // Step 3: Render Glyphs
@@ -274,36 +338,32 @@ export default function GlyphsBackground() {
           const cy = col.y + i * font.rowHeight;
           if (cy < -font.rowHeight || cy > H + font.rowHeight) continue;
 
-          const frac = i / glyphs.length;
-
           if (i === 0) {
-            // Head Glyph Neon Glow
-            mainCtx.shadowColor = tint.glow;
-            mainCtx.shadowBlur = effects.headGlowPrimary;
-            mainCtx.fillStyle = tint.head;
-            mainCtx.fillText(glyphs[i], col.x, cy);
-
-            mainCtx.shadowBlur = effects.headGlowSecondary;
-            mainCtx.fillText(glyphs[i], col.x, cy);
-            mainCtx.shadowBlur = 0;
-          } else if (frac < effects.brightTrailRatio) {
-            mainCtx.shadowBlur = 0;
-            const alpha = (1 - frac / effects.brightTrailRatio) *
-              effects.maxMidAlpha;
-            mainCtx.fillStyle = tint.mid(alpha);
-            mainCtx.fillText(glyphs[i], col.x, cy);
+            const sprite = tint.headSprites.get(glyphs[0]);
+            if (sprite) {
+              mainCtx.drawImage(sprite, col.x - SPRITE_HALF, cy - SPRITE_HALF);
+            }
           } else {
-            mainCtx.shadowBlur = 0;
-            const alpha = (1 -
-              (frac - effects.brightTrailRatio) /
-                (1 - effects.brightTrailRatio)) * effects.maxDimAlpha;
-            mainCtx.fillStyle = tint.dim(alpha);
+            const frac = i / glyphs.length;
+            if (frac < effects.brightTrailRatio) {
+              const bucket = Math.round(
+                (1 - frac / effects.brightTrailRatio) * buckets,
+              );
+              mainCtx.fillStyle = tint.midColors[bucket];
+            } else {
+              const bucket = Math.round(
+                (1 -
+                  (frac - effects.brightTrailRatio) /
+                    (1 - effects.brightTrailRatio)) * buckets,
+              );
+              mainCtx.fillStyle = tint.dimColors[bucket];
+            }
             mainCtx.fillText(glyphs[i], col.x, cy);
           }
         }
 
         // Advance column
-        col.y += col.speed;
+        col.y += col.speed * dtScale;
 
         // Random character flicker
         if (Math.random() < colConfig.flickerChance) {
@@ -320,8 +380,6 @@ export default function GlyphsBackground() {
           col.tint = newCol.tint;
         }
       }
-
-      animId = requestAnimationFrame(renderFrame);
     };
 
     handleResize();
@@ -335,7 +393,10 @@ export default function GlyphsBackground() {
   }, []);
 
   return (
-    <div class="fixed top-0 left-0 w-screen h-screen overflow-hidden -z-10 pointer-events-none bg-neutral-900">
+    <div
+      class="fixed top-0 left-0 w-screen h-screen overflow-hidden -z-10 pointer-events-none bg-neutral-900"
+      style={{ transform: "translateZ(0)" }}
+    >
       {/* Layer 1 — Revealed blueprint pattern */}
       <canvas ref={patternRef} class="absolute inset-0 block" />
 

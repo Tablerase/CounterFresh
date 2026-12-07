@@ -11,55 +11,58 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact_name: CounterFresh-${{ github.ref_name }}-linux-x64.tar.gz
-            build_cmd: |
-              tar -czvf CounterFresh-${{ github.ref_name }}-linux-x64.tar.gz -C dist counter-fresh
-
-          - os: macos-latest
-            artifact_name: CounterFresh-${{ github.ref_name }}-macos-arm64.zip
-            build_cmd: |
-              cd dist
-              zip -r -y ../CounterFresh-${{ github.ref_name }}-macos-arm64.zip CounterFresh.app
-              cd ..
-
-          - os: windows-latest
-            artifact_name: CounterFresh-${{ github.ref_name }}-windows-x64.zip
-            build_cmd: |
-              powershell -Command "Compress-Archive -Path dist/CounterFresh -DestinationPath CounterFresh-${{ github.ref_name }}-windows-x64.zip"
+          - platform: ubuntu-22.04
+            args: ""
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+          - platform: windows-latest
+            args: ""
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Setup Deno
-        uses: denoland/setup-deno@v2
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          deno-version: v2.x
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
 
       - name: Check & Test
         run: |
-          deno task check
-          deno task test
+          bun run check
+          bun test
 
-      - name: Build Desktop Application
-        run: deno task d-build
-
-      - name: Package Release Archive
-        shell: bash
-        run: ${{ matrix.build_cmd }}
-
-      - name: Upload Release Asset
-        uses: softprops/action-gh-release@v3
+      - name: Build & Upload Tauri Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          files: ${{ matrix.artifact_name }}
-          body_path: CHANGELOG.md
-          generate_release_notes: true
-          draft: false
+          tagName: ${{ github.ref_name }}
+          releaseName: "Counter Fresh ${{ github.ref_name }}"
+          releaseBody: "See CHANGELOG.md for details."
+          releaseDraft: false
           prerelease: false
+          args: ${{ matrix.args }}

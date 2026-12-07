@@ -5,12 +5,10 @@
 .env.production.local
 .env.local
 
-# Fresh build directory
-_fresh/
-# npm + other dependencies
+# Dependencies
 node_modules/
-vendor/
 
-# build
+# Build outputs
 dist/
-
+src-tauri/target/
+src-tauri/gen/

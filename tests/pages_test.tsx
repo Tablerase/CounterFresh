@@ -1,42 +1,30 @@
-import { assertEquals } from "@std/assert";
+import { expect, test } from "bun:test";
 import { renderToString } from "preact-render-to-string";
-import Home from "@/routes/index.tsx";
-import About from "@/routes/about.tsx";
-import App from "@/routes/_app.tsx";
+import { AboutPage, App, HomePage } from "@/src/App.tsx";
 
-Deno.test("Pages - Home page renders title and participant structure", () => {
-  // @ts-expect-error - mock context for page component
-  const vnode = Home({ state: { shared: "test-shared-state" } });
-  const html = renderToString(vnode);
+test("Pages - Home page renders title and participant structure", () => {
+  const html = renderToString(<HomePage />);
 
-  assertEquals(html.includes("Counter Fresh"), true);
-  assertEquals(html.includes("participantList"), true);
-  assertEquals(html.includes("addParticipant"), true);
+  expect(html.includes("Counter Fresh")).toBe(true);
+  expect(html.includes("participantList")).toBe(true);
+  expect(html.includes("addParticipant")).toBe(true);
 });
 
-Deno.test("Pages - About page renders description and countdown", () => {
-  // @ts-expect-error - mock context for page component
-  const vnode = About({});
-  const html = renderToString(vnode);
+test("Pages - About page renders description and countdown", () => {
+  const html = renderToString(<AboutPage />);
 
-  assertEquals(html.includes("About"), true);
-  assertEquals(
+  expect(html.includes("About")).toBe(true);
+  expect(
     html.includes(
       "This Application is a simple counter with an animated experience",
     ),
-    true,
-  );
-  assertEquals(html.includes("Countdown:"), true);
+  ).toBe(true);
+  expect(html.includes("Countdown:")).toBe(true);
 });
 
-Deno.test("Pages - App layout wraps components with head tags and background", () => {
-  const MockChild = () => <div id="child-content">Child Content</div>;
-  // @ts-expect-error - mock context for app layout
-  const vnode = App({ Component: MockChild });
-  const html = renderToString(vnode);
+test("Pages - App renders background and home route by default", () => {
+  const html = renderToString(<App pathname="/" />);
 
-  assertEquals(html.includes("<title>CounterFresh</title>"), true);
-  assertEquals(html.includes('href="/counter-logo.svg"'), true);
-  assertEquals(html.includes('href="/favicon.ico"'), true);
-  assertEquals(html.includes('id="child-content"'), true);
+  expect(html.includes("<canvas")).toBe(true);
+  expect(html.includes("Counter Fresh")).toBe(true);
 });

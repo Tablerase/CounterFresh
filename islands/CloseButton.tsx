@@ -1,5 +1,7 @@
 import { useSignal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import DeleteIcon from "@/components/DeleteIcon/DeleteIcon.tsx";
 
 export interface CloseButtonProps {
@@ -17,75 +19,35 @@ export default function CloseButton({
   const isDesktop = useSignal(false);
 
   useEffect(() => {
-    // Detect Deno desktop environment by checking for injected native bindings
-    if (
-      typeof bindings !== "undefined" &&
-      typeof bindings.closeWindow === "function"
-    ) {
+    if (isTauri()) {
       isDesktop.value = true;
     }
-
-    // Ensure dev server terminates if window is closed via OS window frame
-    const handleUnload = () => {
-      try {
-        navigator.sendBeacon("/api/close");
-      } catch {
-        fetch("/api/close", { method: "POST" }).catch(() => {});
-      }
-    };
-    globalThis.addEventListener("pagehide", handleUnload);
-    globalThis.addEventListener("beforeunload", handleUnload);
-    return () => {
-      globalThis.removeEventListener("pagehide", handleUnload);
-      globalThis.removeEventListener("beforeunload", handleUnload);
-    };
   }, []);
 
   async function handleClose() {
     if (isClosing.value) return;
     isClosing.value = true;
 
-    // 1. Notify server immediately to terminate dev server process
-    try {
-      fetch("/api/close", { method: "POST" }).catch(() => {});
-    } catch {
-      // ignore
+    if (isTauri()) {
+      try {
+        await getCurrentWindow().close();
+        return;
+      } catch (e) {
+        console.warn("Failed to close via Tauri window API:", e);
+      }
     }
 
-    // 2. Try Deno desktop native webview bindings
-    try {
-      if (
-        typeof bindings !== "undefined" &&
-        typeof bindings.exitApp === "function"
-      ) {
-        await bindings.exitApp();
-        return;
-      }
-      if (
-        typeof bindings !== "undefined" &&
-        typeof bindings.closeWindow === "function"
-      ) {
-        await bindings.closeWindow();
-        return;
-      }
-    } catch (e) {
-      console.warn("Failed to close via Deno desktop bindings:", e);
-    }
-
-    // 3. Fallback to browser window.close()
     try {
       globalThis.close();
     } catch {
       // Ignored if blocked by browser sandbox
     }
 
-    // Reset indicator if window didn't close (e.g. in normal browser tab)
     setTimeout(() => {
       isClosing.value = false;
     }, 1500);
   }
 
-  // Support Escape key to close the window
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -96,7 +58,7 @@ export default function CloseButton({
     return () => globalThis.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Hide the close button completely when running in standard browser
+  // Hide the close button when running in a standard browser tab
   if (!isDesktop.value) {
     return null;
   }
