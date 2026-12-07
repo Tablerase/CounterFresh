@@ -17,7 +17,7 @@
     },
     "backend": "cef",
     "output": {
-      "macos": "./dist/CounterFresh.app",
+      "macos": "./dist/CounterFresh",
       "windows": "./dist/CounterFresh",
       "linux": "./dist/counter-fresh"
     },
